@@ -10,19 +10,20 @@
 #   RUNWAY_NOTARY_ISSUER       its issuer ID
 #   SPARKLE_PRIVATE_KEY        the Sparkle private key (generate_keys -x prints it to a file)
 name: release
-on:
+'on':
   workflow_dispatch:
-permissions:
-  contents: write
+permissions: {}
 concurrency:
   group: release
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'datacraftdevelopment/agent-runway' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: macos-15
     environment: release
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
       - name: Secrets into a throwaway keychain and files

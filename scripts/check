@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+python3 -m unittest discover -s tests -t .
+swift test --package-path app --force-resolved-versions

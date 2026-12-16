@@ -76,12 +76,12 @@ if [ "$RELEASE" = 1 ]; then
     fi
   fi
   echo "== check"
-  CHECK_CMD="${RUNWAY_RELEASE_CHECK_CMD:-cd $REPO && python3 -m unittest discover -s tests -t . && cd app && swift test}"
+  CHECK_CMD="${RUNWAY_RELEASE_CHECK_CMD:-../scripts/check}"
   bash -c "$CHECK_CMD" || refuse "check failed ($CHECK_CMD)"
 fi
 
-swift build -c release
-BIN_DIR="$(swift build -c release --show-bin-path)"
+swift build --force-resolved-versions -c release
+BIN_DIR="$(swift build --force-resolved-versions -c release --show-bin-path)"
 
 # CFBundleVersion only ever goes up: the commit count of this checkout's history. Sparkle compares it.
 COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
