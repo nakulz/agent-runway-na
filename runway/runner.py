@@ -70,12 +70,14 @@ class LocalRunner:
     def stop(self, name):
         subprocess.run([self.tmux, 'kill-session', '-t', f'={name}'], capture_output=True)
 
-    def check(self, workdir, cmd, timeout=900):
-        """The repo's check command in the worktree. Returns (ok, the tail of its output)."""
+    def check(self, workdir, cmd, timeout=900, env=None):
+        """The repo's check command in the worktree. Returns (ok, the tail of its output). `env`, when given, is the
+        whole environment the check gets (strict mode: runway/strict.py's check_env), nothing inherited beside it."""
         if not cmd:
             return True, 'no check command in runway.json'
         try:
-            res = subprocess.run(cmd, shell=True, cwd=workdir, capture_output=True, text=True, timeout=timeout)
+            res = subprocess.run(cmd, shell=True, cwd=workdir, capture_output=True, text=True, timeout=timeout,
+                                 env=env)
         except subprocess.TimeoutExpired:
             return False, f'`{cmd}` ran past {timeout // 60} minutes'
         return res.returncode == 0, (res.stdout + res.stderr).strip()[-1500:]
@@ -87,6 +89,14 @@ class LocalRunner:
             return None
         git('-c', 'user.name=Runway', '-c', 'user.email=runway@localhost', 'commit', '-q', '-m', message, cwd=workdir)
         return git('rev-parse', 'HEAD', cwd=workdir).stdout.strip()
+
+    def changed_paths(self, workdir, base):
+        """Every path the worktree's HEAD changes against where it left `origin/<base>`, renames split into the old
+        and the new path. None when git can't tell (strict mode then holds the change)."""
+        res = git('diff', '--name-only', '--no-renames', '-z', f'origin/{base}...HEAD', cwd=workdir, check=False)
+        if res.returncode != 0:
+            return None
+        return [p for p in res.stdout.split('\0') if p]
 
     def head(self, workdir):
         return git('rev-parse', 'HEAD', cwd=workdir).stdout.strip()

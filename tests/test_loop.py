@@ -1,11 +1,14 @@
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from runway import db, status, tickets
+from runway import actions, db, status, tickets
 from runway.loop import Loop
+from runway.runner import LocalRunner
 
 
 class FakeRunner:
@@ -49,8 +52,14 @@ class FakeRunner:
     def stop(self, name):
         self.live.discard(name)
 
-    def check(self, workdir, cmd):
+    def check(self, workdir, cmd, env=None):
+        self.checks = getattr(self, 'checks', []) + [env]
         return self.check_ok, 'ran the tests'
+
+    def changed_paths(self, workdir, base):
+        # Strict-mode tests point this at a real local git fixture and ask the real runner, so additions and renames
+        # are what git reports.
+        return LocalRunner().changed_paths(self.git_dir, base)
 
     def commit(self, workdir, message):
         return 'a1b2c3d4e5f6a7b8c9d0' if self.changes else None
@@ -302,6 +311,156 @@ class TwoEngines(LoopTest):
         self.assertEqual(self.state(a), 'reviewing')
         self.assertIsNone(self.live_run(a))
         self.assertEqual(self.state(d), 'queued')
+
+
+class StrictMode(LoopTest):
+    """runway.json's strict_unattended (base branch): a change to a workflow, Runway policy or a credential file goes
+    to the owner before the post-build check or the push; anything else proceeds, its check in a cleaned environment.
+    What changed comes from real git on a local fixture: origin/main is the base, the worker's commits sit on top."""
+
+    BASE = {'tally/x.py': 'x = 1\n', 'notes/deploy.yml': 'steps: []\n', '.github/workflows/ci.yml': 'on: push\n',
+            'runway.json': '{}\n'}
+
+    def setUp(self):
+        super().setUp()
+        self.runner.cfg = dict(self.runner.cfg, strict_unattended=True)
+        self.fixtures = 0
+        self.fresh_fixture()
+
+    def git(self, *args):
+        subprocess.run(['git', '-C', str(self.runner.git_dir), '-c', 'user.name=t', '-c', 'user.email=t@localhost',
+                        '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args],
+                       check=True, capture_output=True)
+
+    def fresh_fixture(self):
+        self.fixtures += 1
+        self.runner.git_dir = Path(self.tmp.name) / f'repo{self.fixtures}'
+        self.runner.git_dir.mkdir()
+        self.git('init', '-q')
+        self.worker_writes(self.BASE, 'base')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+
+    def worker_writes(self, files=None, message='work', moves=()):
+        for path, text in (files or {}).items():
+            p = self.runner.git_dir / path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        for src, dst in moves:
+            (self.runner.git_dir / dst).parent.mkdir(parents=True, exist_ok=True)
+            self.git('mv', src, dst)
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', message)
+
+    def build(self, tid):
+        self.loop.tick()
+        self.build_done(tid)
+        self.loop.tick()
+
+    def assert_held(self, tid, *paths):
+        t = db.ticket(self.con, tid)
+        q = json.loads(t['question'])
+        self.assertEqual((t['state'], q['reason'], q['go_label'], q['no_label']),
+                         ('needs_you', 'strict_hold', 'Try again', 'Drop it'))
+        for p in paths:
+            self.assertIn(p, q['text'])
+        self.assertEqual(self.con.execute("SELECT outcome FROM runs WHERE ticket=? AND kind='build' ORDER BY id DESC",
+                                          (tid,)).fetchone()[0], 'needs_you')
+        return q
+
+    def test_a_normal_change_proceeds_with_a_clean_check_environment(self):
+        dummies = {'GITHUB_TOKEN': 'ghp_dummy', 'ANTHROPIC_API_KEY': 'sk-ant-dummy', 'SSH_AUTH_SOCK': '/tmp/dummy.sock',
+                   'PIP_CACHE_DIR': '/tmp/pip-cache'}
+        self.worker_writes({'tally/x.py': 'x = 2\n', 'tally/new.py': 'y = 1\n'})
+        tid = self.file()
+        with mock.patch.dict(os.environ, dummies):
+            self.build(tid)
+        self.assertEqual(self.state(tid), 'reviewing')
+        self.assertEqual(self.runner.pushed, [f'rw/{tid}'])
+        (env,) = self.runner.checks
+        self.assertEqual(env['PIP_CACHE_DIR'], '/tmp/pip-cache')
+        self.assertIn('PATH', env)
+        for name in ('GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK'):
+            self.assertNotIn(name, env)
+
+    def test_adding_a_workflow_is_held_before_the_check_and_the_push(self):
+        self.worker_writes({'tally/x.py': 'x = 2\n', '.github/workflows/release.yml': 'on: push\n'})
+        tid = self.file()
+        self.build(tid)
+        q = self.assert_held(tid, '.github/workflows/release.yml')
+        self.assertNotIn('tally/x.py', q['text'])
+        self.assertEqual((getattr(self.runner, 'checks', []), self.runner.pushed, self.gh.prs), ([], [], {}))
+
+    def test_renames_into_or_out_of_a_workflow_are_held(self):
+        cases = {'into': ([('notes/deploy.yml', '.github/workflows/deploy.yml')], '.github/workflows/deploy.yml'),
+                 'out of': ([('.github/workflows/ci.yml', 'notes/ci.yml')], '.github/workflows/ci.yml')}
+        for name, (moves, held) in cases.items():
+            with self.subTest(name):
+                self.fresh_fixture()
+                self.worker_writes(moves=moves)
+                tid = self.file(title=f'Rename {name}')
+                self.build(tid)
+                self.assert_held(tid, held)
+        self.assertEqual((getattr(self.runner, 'checks', []), self.runner.pushed), ([], []))
+
+    def test_runway_policy_and_credential_files_are_held(self):
+        cases = {'runway.json': {'runway.json': '{"auto_merge": true}\n'},
+                 '.claude/settings.json': {'.claude/settings.json': '{}\n'},
+                 'config/.env': {'config/.env': 'TOKEN=dummy\n'},
+                 '.env.local': {'.env.local': 'TOKEN=dummy\n'},
+                 'deploy/id_ed25519': {'deploy/id_ed25519': 'dummy\n'},
+                 'signing/dist.p12': {'signing/dist.p12': 'dummy\n'}}
+        for path, files in cases.items():
+            with self.subTest(path):
+                self.fresh_fixture()
+                self.worker_writes(files)
+                tid = self.file(title=f'Touch {path}')
+                self.build(tid)
+                self.assert_held(tid, path)
+        self.assertEqual((getattr(self.runner, 'checks', []), self.runner.pushed), ([], []))
+
+    def test_runway_json_can_protect_more_paths(self):
+        self.runner.cfg = dict(self.runner.cfg, protected_paths=['deploy/**'])
+        self.worker_writes({'deploy/prod.sh': 'echo hi\n'})
+        tid = self.file()
+        self.build(tid)
+        self.assert_held(tid, 'deploy/prod.sh')
+
+    def test_when_git_cannot_tell_what_changed_it_is_held(self):
+        self.runner.git_dir = Path(self.tmp.name) / 'not-a-repo'
+        self.runner.git_dir.mkdir()
+        tid = self.file()
+        self.build(tid)
+        self.assert_held(tid, 'could not list')
+        self.assertEqual(self.runner.pushed, [])
+
+    def test_a_later_attempt_on_the_same_ticket_is_held_too(self):
+        self.worker_writes({'tally/x.py': 'x = 2\n'})
+        tid = self.file()
+        self.build(tid)
+        self.assertEqual((self.state(tid), self.runner.pushed), ('reviewing', [f'rw/{tid}']))
+        self.review(tid, 'function', verdict='fail')
+        self.loop.tick()                                             # the fix pass starts on the pushed branch
+        self.assertEqual((self.state(tid), db.ticket(self.con, tid)['fix_passes']), ('building', 1))
+        self.worker_writes({'.github/workflows/ci.yml': 'on: [push, pull_request_target]\n'}, 'fix pass')
+        self.build_done(tid)
+        self.loop.tick()
+        self.assert_held(tid, '.github/workflows/ci.yml')
+        self.assertEqual(self.runner.pushed, [f'rw/{tid}'])          # the first push only
+        actions.answer(self.con, tid, 'go')                          # try again: still the owner's, held again
+        self.build(tid)
+        self.assert_held(tid, '.github/workflows/ci.yml')
+        self.assertEqual((len(self.runner.checks), self.runner.pushed), (1, [f'rw/{tid}']))
+        stops = self.con.execute("SELECT COUNT(*) FROM stops WHERE ticket=? AND reason='strict_hold'",
+                                 (tid,)).fetchone()[0]
+        self.assertEqual(stops, 2)
+
+    def test_without_strict_mode_nothing_changes(self):
+        self.runner.cfg = {k: v for k, v in self.runner.cfg.items() if k != 'strict_unattended'}
+        self.worker_writes({'.github/workflows/release.yml': 'on: push\n'})
+        tid = self.file()
+        self.build(tid)
+        self.assertEqual((self.state(tid), self.runner.pushed, self.runner.checks),
+                         ('reviewing', [f'rw/{tid}'], [None]))      # inherited environment, as before
 
 
 class OneEngine:

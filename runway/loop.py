@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import capacity, db, gate, limits, retro, worker
+from . import capacity, db, gate, limits, retro, strict, worker
 from .github import GitHub
 from .runner import LocalRunner
 
@@ -100,10 +100,17 @@ class Loop:
         if not sha:
             self.end(run, 'failed')
             return self.failed(t, 'the worker said done but changed nothing')
+        cfg = self.runner.config(repo)
+        strict_on = strict.enabled(cfg)
+        if strict_on and self.hold_for_owner(t, run, sha, cfg):
+            return
         db.update_ticket(self.con, t['id'], state='checking', stage='check', sha=sha)
         self.stage(run, 'check')
-        cfg = self.runner.config(repo)
-        ok, output = self.runner.check(run['dir'], check_command(repo, cfg))
+        if strict_on:   # an explicit environment: no inherited tokens, signing credentials or SSH agent
+            env = strict.check_env(os.environ, cfg)
+            ok, output = self.runner.check(run['dir'], check_command(repo, cfg), env=env)
+        else:
+            ok, output = self.runner.check(run['dir'], check_command(repo, cfg))
         if not ok:
             self.end(run, 'failed')
             return self.failed(t, f'the check failed after the build: {output[-600:]}', reason='check')
@@ -123,6 +130,27 @@ class Loop:
         self.stage(run, 'reviews')
         db.event(self.con, 'start', f'{t["id"]} built by {NAMES[run["agent"]]}, check passed; PR #{pr}',
                  repo=t['repo'], ticket=t['id'])
+
+    def hold_for_owner(self, t, run, sha, cfg):
+        """Strict mode, before the check or the push: a branch that changes a workflow, Runway policy or a credential
+        file against the base goes to the owner, unchecked and unpushed. The whole branch counts, so a later attempt
+        on the same ticket (a fix pass on the pushed branch, or a try again) is held the same way. True when held."""
+        changed = self.runner.changed_paths(run['dir'], t['base'])
+        if changed is None:
+            held, what = [], 'Runway could not list what it changes against the base'
+        else:
+            held = strict.held_paths(changed, cfg)
+            if not held:
+                return False
+            what = 'it changes ' + ', '.join(held[:6]) + (f' and {len(held) - 6} more' if len(held) > 6 else '')
+        self.end(run, 'needs_you', sha=sha)
+        self.ask(t, 'failed', f'Held for you in strict mode: {what}, which unattended runs leave to the owner. Nothing '
+                 f'was checked or pushed; the commit stays in the worktree. Take it back (runway take {t["id"]}) to '
+                 f'finish it by hand, try again without those files, or drop it.',
+                 short=f'{t["id"]} held: {shorten(", ".join(held) or "unknown changes", 40)}',
+                 go_label='Try again', no_label='Drop it', log=f'{t["id"]} held in strict mode: {what}',
+                 reason='strict_hold')
+        return True
 
     def settle_review(self, t, run, run_dir):
         """One of the two reviews ended. Both must pass on the same head commit for the gate; either one failing
