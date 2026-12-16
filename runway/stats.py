@@ -26,6 +26,7 @@ REASONS = {
     'build_failed_twice': 'build failed twice',
     'failed_twice': 'failed twice',
     'taken_back': 'taken back',
+    'strict_hold': 'held in strict mode',
 }
 
 

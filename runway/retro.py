@@ -14,8 +14,9 @@ from . import db, tickets
 
 WINDOW_DAYS = 7
 DEFAULT_THRESHOLD = 3
-# Stops that aren't trouble to fix: the person's own risk call, and the person stepping in.
-NOT_TROUBLE = ('not_low_risk', 'taken_back')
+# Stops that aren't trouble to fix: the person's own risk call, the person stepping in, and strict mode leaving a
+# protected change to the owner (a retro would edit runway.json, itself held).
+NOT_TROUBLE = ('not_low_risk', 'taken_back', 'strict_hold')
 
 
 def due(con, repo, threshold=DEFAULT_THRESHOLD):
