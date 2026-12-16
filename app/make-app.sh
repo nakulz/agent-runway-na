@@ -35,11 +35,10 @@ REPO="$(git rev-parse --show-toplevel)"
 VERSION="$(tr -d '[:space:]' < VERSION)"
 TAG="v$VERSION"
 REL_DIR="build/release"
-# Releases, their downloads and the update feed live on this (public) repo. The website links
-# https://github.com/$GH_REPO/releases/latest/download/Runway.dmg, so the asset names never change. Runway.zip
-# is what Sparkle downloads for updates.
-GH_REPO="${RUNWAY_RELEASE_REPO:-datacraftdevelopment/agent-runway}"
-FEED_URL="https://github.com/$GH_REPO/releases/latest/download/appcast.xml"
+# Every installed app checks the official feed, including builds with a release destination override.
+OFFICIAL_REPO="datacraftdevelopment/agent-runway"
+FEED_URL="https://github.com/$OFFICIAL_REPO/releases/latest/download/appcast.xml"
+GH_REPO="${RUNWAY_RELEASE_REPO:-$OFFICIAL_REPO}"
 
 die() { echo "make-app.sh: $*" >&2; exit 1; }
 # A real release stops on a refusal. A dry run reports it and carries on, so an agent in a worktree can test the rest.
@@ -51,7 +50,32 @@ refuse_publish() {
   if [ "$NOPUB" = 1 ]; then echo "make-app.sh: note (not publishing): $*" >&2; else refuse "$@"; fi
 }
 
+is_official_remote() {
+  case "${1%.git}" in
+    "https://github.com/$OFFICIAL_REPO"|"git@github.com:$OFFICIAL_REPO"|"ssh://git@github.com/$OFFICIAL_REPO") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+check_publish_repository() {
+  local origin push_urls url
+  # Identify the checkout by its configured origin before Git applies any URL rewrites.
+  if ! origin="$(git -C "$REPO" config --get-all remote.origin.url)" || ! is_official_remote "$origin"; then
+    refuse "publishing requires origin to be $OFFICIAL_REPO"
+  elif [ "$GH_REPO" != "$OFFICIAL_REPO" ]; then
+    refuse "publishing requires destination $OFFICIAL_REPO"
+  elif ! push_urls="$(git -C "$REPO" remote get-url --push --all origin)"; then
+    refuse "publishing requires origin to push to $OFFICIAL_REPO"
+  else
+    # A single tag push can use multiple destinations, including URLs rewritten by Git.
+    while IFS= read -r url; do
+      is_official_remote "$url" || refuse "publishing requires origin to push to $OFFICIAL_REPO"
+    done <<< "$push_urls"
+  fi
+}
+
 if [ "$RELEASE" = 1 ]; then
+  if [ "$NOPUB" = 0 ]; then check_publish_repository; fi
   [ -z "$(git -C "$REPO" status --porcelain)" ] || refuse_publish "working tree is dirty (commit first)"
   BRANCH="$(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
   # CI checks out the tag's commit detached; RUNWAY_RELEASE_REF=main says it is main's head.
