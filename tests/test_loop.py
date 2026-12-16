@@ -409,6 +409,27 @@ class StrictMode(LoopTest):
         for name in ('GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK'):
             self.assertNotIn(name, env)
 
+    def test_fork_policy_waits_for_owner_on_a_green_low_risk_ticket(self):
+        policy_file = Path(__file__).resolve().parents[1] / 'runway.json'
+        policy = json.loads(policy_file.read_text())
+        self.assertIs(policy['strict_unattended'], True)
+        self.assertEqual(policy['check_cmd'], 'scripts/check')
+        self.runner.cfg.update(policy)
+        self.gh.checks_state = [{'name': 'build', 'state': 'SUCCESS'}]
+        self.worker_writes({'tally/x.py': 'x = 2\n'})
+        tid = self.file()
+        self.to_review(tid)
+        sha = self.fixture_head()
+        self.gh.prs[1]['headRefOid'] = sha
+        self.both_reviews(tid, sha=sha)
+        self.loop.tick()
+
+        ticket = db.ticket(self.con, tid)
+        question = json.loads(ticket['question'])
+        self.assertEqual((ticket['state'], ticket['risk'], question['go_label']), ('needs_you', 'low', 'Merge'))
+        self.assertIn("the repo's runway.json turns auto-merge off", question['text'])
+        self.assertEqual(self.gh.merged, [])
+
     def test_adding_a_workflow_is_held_before_the_check_and_the_push(self):
         self.worker_writes({'tally/x.py': 'x = 2\n', '.github/workflows/release.yml': 'on: push\n'})
         tid = self.file()
