@@ -1,7 +1,7 @@
 # Every push and PR: the Python tests, the Swift tests, and a release dry run (built, signed ad hoc, zipped,
 # appcast written; not notarized, not published). Needs no secrets.
 name: app
-on:
+'on':
   push:
     branches: [main]
   pull_request:
@@ -11,14 +11,12 @@ jobs:
   build:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - name: Python tests
-        run: python3 -m unittest discover -s tests -t .
-      - name: Swift tests
-        working-directory: app
-        run: swift test
+          persist-credentials: false
+      - name: Python and Swift tests
+        run: scripts/check
       - name: Release dry run
         working-directory: app
         run: RUNWAY_RELEASE_CHECK_CMD=true bash make-app.sh --release --dry-run
