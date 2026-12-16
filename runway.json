@@ -1,0 +1,5 @@
+{
+  "auto_merge": false,
+  "strict_unattended": true,
+  "check_cmd": "scripts/check"
+}
