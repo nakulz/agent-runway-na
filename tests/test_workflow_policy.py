@@ -113,9 +113,14 @@ class WorkflowPolicyTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_app_policy(workflow)
 
-    def test_rejects_checkout_in_the_privileged_cla_job(self):
+    def test_rejects_pr_source_checkout_in_the_privileged_cla_job(self):
         workflow = deepcopy(self.workflows['cla.yml'])
-        workflow['jobs']['cla']['steps'].append(self.workflows['app.yml']['jobs']['build']['steps'][0])
+        checkout = deepcopy(self.workflows['app.yml']['jobs']['build']['steps'][0])
+        checkout['with'].update(
+            repository='${{ github.event.pull_request.head.repo.full_name }}',
+            ref='${{ github.event.pull_request.head.sha }}',
+        )
+        workflow['jobs']['cla']['steps'].append(checkout)
         with self.assertRaisesRegex(AssertionError, 'pinned API action'):
             self.assert_cla_policy(workflow)
 
