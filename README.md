@@ -91,6 +91,26 @@ bash make-app.sh --open      # builds build/Runway.app and opens it
 Then, in Claude Code or Codex, run the `setup` skill (or follow the app's first run) to check sign-ins and add a first
 repo with its test command.
 
+### Running a batch unattended
+
+- **Set one local check when you add a repo.** Have it run the build, tests and any packaging checks the project
+  needs. To share that setting with the project, put `"check_cmd": "scripts/check"` in `runway.json` on the branch
+  Runway builds against, usually `main`. Keep hosted CI optional unless the repo owner requires it.
+- **Try one representative ticket first.** Let it run all the way to a reviewed pull request before leaving a batch
+  unattended. Runway runs the project's local check after the coding agent completes the build. If a SwiftPM or
+  packaging permissions error stops the agent before that check starts, try the same command in Terminal on the Mac.
+- **Keep the Mac awake, connected, and running Runway.** Aim to come back to reviewed pull requests ready for your
+  decision. For this fork, keep the final merge decision with the owner.
+
+### Model settings
+
+Runway uses the settings from whichever tool it starts. To change your user default, set `model` in
+`~/.claude/settings.json` for Claude Code or `~/.codex/config.toml` for Codex.
+
+The [Runway backlog](docs/backlog.md) records two planned improvements. Have Runway check the exact commit and share
+the results with both reviewers while keeping agent permissions limited. When the Mac can't start a build tool, report
+a runner problem so retries don't rewrite working code. Let each project choose its own Claude Code and Codex models.
+
 ## The skills
 
 The plugin in [`plugin/agent-runway`](plugin/agent-runway) works in both Claude Code and Codex. The app installs it on
