@@ -2,8 +2,9 @@
 
 ## 1. Make Runway responsible for local builds and tests
 
-Do this first. During T-3, SwiftPM hit a restriction inside the coding agent’s session. That stopped the ticket
-before Runway could run its own check, even though the check could run from Terminal on the same Mac.
+Fix this first for unattended Mac builds. While testing a change to where the Runway app gets updates and who can
+publish releases, the coding agent’s restricted session blocked the tool that runs the Swift tests. Runway stopped
+the ticket before attempting its own local check. The same check could run from Terminal on that Mac.
 
 - Have Runway run the project’s local check against the exact commit under review. It should be able to start the
   check when the agent’s session prevents SwiftPM or the Mac packaging tools from running. Keep agent permissions
