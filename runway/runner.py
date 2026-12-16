@@ -4,6 +4,7 @@ Run files (prompt, log, exit code, outcome) live in ~/.runway/runs/<id>/, outsid
 Runway's ends up in a commit. Worktrees live in ~/.runway/worktrees/<repo>/<ticket>-<run>/.
 """
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -17,6 +18,11 @@ def git(*args, cwd, check=True):
     if check and res.returncode != 0:
         raise db.RunwayError(f'git {" ".join(args[:2])} failed: {(res.stderr or res.stdout).strip()[:400]}')
     return res
+
+
+def raw_git(*args, cwd):
+    """git with its output as bytes, for what may not be UTF-8 (paths, file contents). Never raises on failure."""
+    return subprocess.run(['git', '-C', str(cwd), *args], capture_output=True)
 
 
 class LocalRunner:
@@ -90,19 +96,35 @@ class LocalRunner:
         git('-c', 'user.name=Runway', '-c', 'user.email=runway@localhost', 'commit', '-q', '-m', message, cwd=workdir)
         return git('rev-parse', 'HEAD', cwd=workdir).stdout.strip()
 
-    def changed_paths(self, workdir, base):
-        """Every path the worktree's HEAD changes against where it left `origin/<base>`, renames split into the old
-        and the new path. None when git can't tell (strict mode then holds the change)."""
-        res = git('diff', '--name-only', '--no-renames', '-z', f'origin/{base}...HEAD', cwd=workdir, check=False)
-        if res.returncode != 0:
+    def changed_paths(self, workdir, base, sha='HEAD', since=None):
+        """Every path pushing `sha` would publish a change to: its diff against where it left `origin/<base>`, plus
+        each outgoing commit's own paths (a merge's: what it changes against all its parents), so a file added and
+        removed again before the tip still counts. Renames are split into the old and the new path.
+
+        `since`, a commit `sha` builds on that the person already approved (what they gave back), narrows both to what
+        came after it; when `sha` doesn't build on it any more, the whole branch counts again.
+
+        Paths are read as bytes and decoded losslessly (os.fsdecode), so a name that isn't UTF-8 can't break the
+        listing. None when git can't tell (strict mode then holds the change)."""
+        if since and raw_git('merge-base', '--is-ancestor', since, sha, cwd=workdir).returncode == 0:
+            span, commits = (since, sha), (f'{since}..{sha}',)
+        else:
+            span, commits = (f'origin/{base}...{sha}',), (sha, '--not', f'origin/{base}')
+        diff = raw_git('diff', '--name-only', '--no-renames', '-z', *span, '--', cwd=workdir)
+        log = raw_git('log', '--name-only', '--no-renames', '-z', '--format=', '--diff-merges=combined', *commits,
+                      '--', cwd=workdir)
+        if diff.returncode != 0 or log.returncode != 0:
             return None
-        return [p for p in res.stdout.split('\0') if p]
+        names = (diff.stdout + b'\0' + log.stdout).split(b'\0')
+        # Between commits git log separates with newlines; strip them off the ends (a name can only gain a match).
+        return sorted({os.fsdecode(n.strip(b'\n')) for n in names if n.strip(b'\n')})
 
     def head(self, workdir):
         return git('rev-parse', 'HEAD', cwd=workdir).stdout.strip()
 
-    def push(self, workdir, branch):
-        git('push', '--quiet', '--force-with-lease', 'origin', f'HEAD:refs/heads/{branch}', cwd=workdir)
+    def push(self, workdir, branch, sha=None):
+        """Push `sha` (the commit the loop checked and screened; HEAD when not given) to the branch on origin."""
+        git('push', '--quiet', '--force-with-lease', 'origin', f'{sha or "HEAD"}:refs/heads/{branch}', cwd=workdir)
 
     def remove(self, repo, workdir):
         if workdir and Path(workdir).exists():
@@ -110,13 +132,33 @@ class LocalRunner:
             shutil.rmtree(workdir, ignore_errors=True)
 
     def config(self, repo):
-        """runway.json as the base branch has it on origin, never as a worker's branch has it."""
-        import json
-        res = git('show', f'origin/{repo["base"]}:runway.json', cwd=repo['path'], check=False)
+        """runway.json as the base branch has it on origin, never as a worker's branch has it; {} when it can't be
+        read. Strict mode's decisions use base_config, which says when it couldn't look."""
         try:
-            return json.loads(res.stdout) if res.returncode == 0 and res.stdout.strip() else {}
-        except json.JSONDecodeError:
+            return self.base_config(repo)
+        except db.RunwayError:
             return {}
+
+    def base_config(self, repo):
+        """runway.json as the base branch has it on origin. {} only when the base is there and has no runway.json (or
+        an empty one); raises db.RunwayError when the base can't be read or its runway.json isn't a JSON object, so
+        an unreadable setting is never taken for an absent one."""
+        import json
+        ref = f'origin/{repo["base"]}'
+        if raw_git('rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}', cwd=repo['path']).returncode != 0:
+            raise db.RunwayError(f'{ref} can\'t be read')
+        if raw_git('rev-parse', '--verify', '--quiet', f'{ref}:runway.json', cwd=repo['path']).returncode != 0:
+            return {}                                       # the base is there and has no runway.json
+        res = raw_git('cat-file', 'blob', f'{ref}:runway.json', cwd=repo['path'])
+        if res.returncode != 0:
+            raise db.RunwayError(f'runway.json on {ref} can\'t be read')
+        try:
+            data = json.loads(res.stdout.decode('utf-8')) if res.stdout.strip() else {}
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise db.RunwayError(f'runway.json on {ref} isn\'t valid JSON ({e})')
+        if not isinstance(data, dict):
+            raise db.RunwayError(f'runway.json on {ref} isn\'t a JSON object')
+        return data
 
 
 def quote(s):

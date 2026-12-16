@@ -186,9 +186,11 @@ def give(con, tid, runner=None):
     if git('status', '--porcelain', cwd=wt).stdout.strip():
         raise db.RunwayError(f'{short_home(wt)} has uncommitted changes; commit them (or stash them) first')
     head = runner.head(wt)
-    runner.push(wt, branch)
+    runner.push(wt, branch, head)
     runner.remove(db.repo(con, t['repo']), wt)
-    db.update_ticket(con, tid, state='queued', stage=None, question=None, take_dir=None, fix_passes=0,
+    # owner_sha: what the person gave back is theirs, so strict mode screens only what later runs add on top of it
+    # (a first build it held can then be finished by hand and given back with its protected changes).
+    db.update_ticket(con, tid, state='queued', stage=None, question=None, take_dir=None, fix_passes=0, owner_sha=head,
                      note=f'The person took this ticket over and committed on {branch} (head {head[:7]}). Carry on '
                           'from their commits: check every Acceptance line and finish only what is still missing. If '
                           'nothing is missing, change nothing and report done.')

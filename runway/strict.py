@@ -2,11 +2,17 @@
 so a worker's branch can never turn it off.
 
 With it on, the loop does two more things with a finished build:
-  1. Before the post-build check or the push, it lists every path the branch changes against the base (additions,
-     deletions, and both sides of a rename) and holds the ticket for the owner when one is a workflow, Runway policy
-     or a known credential-file path. Nothing held is checked or pushed.
+  1. Before the post-build check or the push, it lists every path the outgoing commits touch (the branch's diff
+     against the base, and each commit's own changes on the way, so a file added and removed again still counts;
+     additions, deletions and both sides of a rename) and holds the ticket for the owner when one is a workflow,
+     Runway policy or a known credential-file path. Nothing held is checked or pushed. What it screens is the commit
+     it pushes: the push names that commit, never the worktree's HEAD. Commits the person gave back after taking the
+     ticket over (runway give) are theirs: only what unattended runs add on top of them is screened.
   2. The post-build check runs with an explicit environment: what build tools and caches need, never inherited
      tokens, model-provider keys, signing credentials or the SSH agent.
+
+When runway.json can't be read from the base branch, the loop can't tell whether strict mode is on, so it holds the
+build rather than guess.
 
 The gate's sensitive paths (gate.py) still decide merging; these are narrower, and stop the change earlier.
 """
@@ -46,8 +52,14 @@ CHECK_ENV = (
 )
 CHECK_ENV_PREFIXES = ('LC_',)
 # Never passed, even when runway.json's `check_env` names it: a typo or a pasted name mustn't hand over a credential.
+# Signing inputs count whether they hold the secret or only say where it is: this repo's own release reads
+# SPARKLE_KEY_FILE (the Sparkle key's path) and RUNWAY_CERT_P12 / CERT_P12 (the Developer ID certificate), and a key
+# file's location is as good as the key to a check that can read the home directory. The public CA bundles in
+# CHECK_ENV (SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, ...) match none of these.
 NEVER = re.compile(r'TOKEN|SECRET|PASSW|PRIVATE|CREDENTIAL|API_?KEY|AUTH|SSH_|SIGN|NOTAR|^GH_|^GITHUB_|^AWS_|'
-                   r'^ANTHROPIC|^OPENAI|^CLAUDE|^CODEX|^GIT_', re.I)
+                   r'^ANTHROPIC|^OPENAI|^CLAUDE|^CODEX|^GIT_|'
+                   r'(^|_)KEYS?(_|$)|KEYCHAIN|KEYSTORE|SPARKLE|P12|PFX|(^|_)P8(_|$)|(^|_)PEM(_|$)|CERT_P|'
+                   r'CERTIFICATE|IDENTITY|PROVISION', re.I)
 
 
 def enabled(cfg):
@@ -67,6 +79,12 @@ def held_paths(paths, cfg):
                 hits.add(path)
                 break
     return sorted(hits)
+
+
+def shown(path):
+    """A path as text for the owner and the database: git paths are decoded losslessly (os.fsdecode), so a name that
+    isn't UTF-8 carries surrogates, which SQLite can't store; those bytes are shown as \\x escapes."""
+    return path.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
 
 
 def check_env(environ, cfg=None):

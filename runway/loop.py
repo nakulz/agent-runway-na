@@ -100,9 +100,15 @@ class Loop:
         if not sha:
             self.end(run, 'failed')
             return self.failed(t, 'the worker said done but changed nothing')
-        cfg = self.runner.config(repo)
+        try:
+            cfg = self.runner.base_config(repo)
+        except db.RunwayError as e:
+            # Not knowing whether strict mode is on isn't the same as it being off: hold rather than guess.
+            return self.hold_for_owner(t, run, sha, f'Runway could not read runway.json on the base branch '
+                                                    f'({shorten(str(e), 160)}), so it can\'t tell whether strict mode '
+                                                    f'is on')
         strict_on = strict.enabled(cfg)
-        if strict_on and self.hold_for_owner(t, run, sha, cfg):
+        if strict_on and self.screen(t, run, sha, cfg):
             return
         db.update_ticket(self.con, t['id'], state='checking', stage='check', sha=sha)
         self.stage(run, 'check')
@@ -116,7 +122,7 @@ class Loop:
             return self.failed(t, f'the check failed after the build: {output[-600:]}', reason='check')
         branch = t['branch'] or f'rw/{t["id"]}'
         self.stage(run, 'push')
-        self.runner.push(run['dir'], branch)
+        self.runner.push(run['dir'], branch, sha)   # the commit screened and checked, whatever HEAD is now
         self.end(run, 'done', sha=sha)
         pr = t['pr']
         if not pr:
@@ -131,24 +137,33 @@ class Loop:
         db.event(self.con, 'start', f'{t["id"]} built by {NAMES[run["agent"]]}, check passed; PR #{pr}',
                  repo=t['repo'], ticket=t['id'])
 
-    def hold_for_owner(self, t, run, sha, cfg):
-        """Strict mode, before the check or the push: a branch that changes a workflow, Runway policy or a credential
-        file against the base goes to the owner, unchecked and unpushed. The whole branch counts, so a later attempt
-        on the same ticket (a fix pass on the pushed branch, or a try again) is held the same way. True when held."""
-        changed = self.runner.changed_paths(run['dir'], t['base'])
+    def screen(self, t, run, sha, cfg):
+        """Strict mode, before the check or the push: commits that would publish a change to a workflow, Runway
+        policy or a credential file go to the owner, unchecked and unpushed. It screens `sha`, the commit the push
+        names. Every outgoing commit counts, not just the tip, and the whole branch against the base, so a later
+        attempt on the same ticket (a fix pass on the pushed branch, or a try again) is held the same way; only the
+        commits the person gave back (owner_sha) are taken as theirs. True when held."""
+        changed = self.runner.changed_paths(run['dir'], t['base'], sha, since=t['owner_sha'])
         if changed is None:
-            held, what = [], 'Runway could not list what it changes against the base'
-        else:
-            held = strict.held_paths(changed, cfg)
-            if not held:
-                return False
-            what = 'it changes ' + ', '.join(held[:6]) + (f' and {len(held) - 6} more' if len(held) > 6 else '')
+            return self.hold_for_owner(t, run, sha, 'Runway could not list what its commits change, and strict mode '
+                                                    'holds what it can\'t screen')
+        held = [strict.shown(p) for p in strict.held_paths(changed, cfg)]
+        if not held:
+            return False
+        listed = ', '.join(held[:6]) + (f' and {len(held) - 6} more' if len(held) > 6 else '')
+        return self.hold_for_owner(t, run, sha, f'its commits change {listed}, which strict mode leaves to the owner',
+                                   held)
+
+    def hold_for_owner(self, t, run, sha, what, held=()):
+        """The build waits for the owner as one question, unchecked and unpushed. True (held)."""
+        tid = t['id']
         self.end(run, 'needs_you', sha=sha)
-        self.ask(t, 'failed', f'Held for you in strict mode: {what}, which unattended runs leave to the owner. Nothing '
-                 f'was checked or pushed; the commit stays in the worktree. Take it back (runway take {t["id"]}) to '
-                 f'finish it by hand, try again without those files, or drop it.',
-                 short=f'{t["id"]} held: {shorten(", ".join(held) or "unknown changes", 40)}',
-                 go_label='Try again', no_label='Drop it', log=f'{t["id"]} held in strict mode: {what}',
+        self.ask(t, 'failed', f'Held for you before its check or push: {what}. Nothing was checked or pushed; the '
+                 f'commit stays in the worktree. Take it back (runway take {tid}) to look at it and finish it by hand: '
+                 f'what you give back (runway give {tid}) counts as yours, and strict mode screens only what later '
+                 f'runs add on top. Or try again without those files, or drop it.',
+                 short=f'{tid} held: {shorten(", ".join(held) or "unknown changes", 40)}',
+                 go_label='Try again', no_label='Drop it', log=f'{tid} held: {shorten(what, 200)}',
                  reason='strict_hold')
         return True
 

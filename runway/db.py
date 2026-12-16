@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 MIGRATIONS = {
     1: """
@@ -209,6 +209,11 @@ MIGRATIONS = {
     # built by the loop, and kept on the board and in the history as done by hand.
     13: """
     ALTER TABLE tickets ADD COLUMN hands_on INTEGER NOT NULL DEFAULT 0;
+    """,
+    # Strict unattended runs (2026-12-15): the head the person gave back after taking a ticket over. Their commits
+    # are theirs; strict mode screens only what unattended runs add on top of it.
+    14: """
+    ALTER TABLE tickets ADD COLUMN owner_sha TEXT;
     """,
 }
 

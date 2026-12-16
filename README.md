@@ -57,16 +57,21 @@ With `strict_unattended` on, a finished build:
 - **Goes to you before its check or push** when the branch changes a workflow (`.github/workflows/`,
   `.github/actions/`), Runway policy (`runway.json`, `.claude/settings*.json`, `.claude/approvals.yml`, `.codex/`) or a
   known credential file (`.env*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.ssh/`, `.aws/`, SSH keys,
-  `*.pem`, `*.key`, `*.p12`, `*.p8`, keychains, provisioning profiles, `credentials.json`). The whole branch counts
-  against the base, additions, deletions and both sides of a rename, on every attempt. The ticket waits as one question:
-  take it back to finish by hand, try again, or drop it. `protected_paths` in `runway.json` adds patterns.
+  `*.pem`, `*.key`, `*.p12`, `*.p8`, keychains, provisioning profiles, `credentials.json`). Every commit that would be
+  pushed counts, not just the tip (a file added and removed again still counts), and the whole branch against the
+  base, additions, deletions and both sides of a rename, on every attempt. The push names the commit that was
+  screened and checked. The ticket waits as one question: take it back to look at it and finish it by hand, try
+  again, or drop it. What you give back (`runway give`) counts as yours, so a held first build can be finished that
+  way; only what later runs add on top is screened. `protected_paths` in `runway.json` adds patterns.
 - **Runs its check with an explicit environment:** `PATH`, `HOME`, locale, temp dir and build tool and cache locations
   (Xcode, SwiftPM, pip, npm, Go, Cargo, Gradle, `XDG_*`). Inherited tokens, model-provider keys, signing credentials,
   `SSH_AUTH_SOCK` and `GIT_*` variables are left out. `check_env` in `runway.json` adds names, but never one that looks
-  like a credential (`TOKEN`, `SECRET`, `PASSWORD`, `PRIVATE`, `API_KEY`, `AUTH`, `SSH_`, `GITHUB_`, …).
+  like a credential or signing input (`TOKEN`, `SECRET`, `PASSWORD`, `PRIVATE`, `API_KEY`, `AUTH`, `SSH_`, `GITHUB_`,
+  `SIGN`, `NOTAR`, `SPARKLE`, `*_KEY*`, `P12`, `P8`, `PEM`, …).
 
-It doesn't isolate the home directory: a check can still read files there. Leave `auto_merge` off on such a repo so
-every PR waits for you.
+When Runway can't read `runway.json` from the base branch it can't tell whether strict mode is on, so it holds the
+build for you rather than treat the setting as off. It doesn't isolate the home directory: a check can still read
+files there. Leave `auto_merge` off on such a repo so every PR waits for you.
 
 ## Install
 
