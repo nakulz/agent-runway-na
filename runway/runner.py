@@ -25,6 +25,13 @@ def raw_git(*args, cwd):
     return subprocess.run(['git', '-C', str(cwd), *args], capture_output=True)
 
 
+def remote_base_oid(workdir, base):
+    """Get the exact remote-tracking ref, without consulting local branches or tags."""
+    ref = f'refs/remotes/origin/{base}'
+    result = raw_git('show-ref', '--verify', '--hash', ref, cwd=workdir)
+    return result.stdout.strip().decode('ascii') if result.returncode == 0 else None
+
+
 class LocalRunner:
     """Tests swap in a fake with the same methods."""
 
@@ -109,7 +116,10 @@ class LocalRunner:
         if since and raw_git('merge-base', '--is-ancestor', since, sha, cwd=workdir).returncode == 0:
             span, commits = (since, sha), (f'{since}..{sha}',)
         else:
-            span, commits = (f'origin/{base}...{sha}',), (sha, '--not', f'origin/{base}')
+            base_oid = remote_base_oid(workdir, base)
+            if base_oid is None:
+                return None
+            span, commits = (f'{base_oid}...{sha}',), (sha, '--not', base_oid)
         diff = raw_git('diff', '--name-only', '--no-renames', '-z', *span, '--', cwd=workdir)
         log = raw_git('log', '--name-only', '--no-renames', '-z', '--format=', '--diff-merges=combined', *commits,
                       '--', cwd=workdir)
@@ -144,12 +154,17 @@ class LocalRunner:
         an empty one); raises db.RunwayError when the base can't be read or its runway.json isn't a JSON object, so
         an unreadable setting is never taken for an absent one."""
         import json
-        ref = f'origin/{repo["base"]}'
-        if raw_git('rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}', cwd=repo['path']).returncode != 0:
+        ref = f'refs/remotes/origin/{repo["base"]}'
+        path = repo['path']
+        sha = remote_base_oid(path, repo['base'])
+        if sha is None:
             raise db.RunwayError(f'{ref} can\'t be read')
-        if raw_git('rev-parse', '--verify', '--quiet', f'{ref}:runway.json', cwd=repo['path']).returncode != 0:
-            return {}                                       # the base is there and has no runway.json
-        res = raw_git('cat-file', 'blob', f'{ref}:runway.json', cwd=repo['path'])
+        entry = raw_git('ls-tree', '--name-only', '-z', f'{sha}^{{commit}}', '--', 'runway.json', cwd=path)
+        if entry.returncode != 0:
+            raise db.RunwayError(f'the tree on {ref} can\'t be read')
+        if not entry.stdout:
+            return {}
+        res = raw_git('cat-file', 'blob', f'{sha}:runway.json', cwd=path)
         if res.returncode != 0:
             raise db.RunwayError(f'runway.json on {ref} can\'t be read')
         try:

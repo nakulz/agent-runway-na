@@ -109,9 +109,10 @@ class BaseConfig(unittest.TestCase):
         self.tmp.cleanup()
 
     def git(self, *args):
-        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c',
-                        'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args], check=True,
-                       capture_output=True)
+        result = subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@localhost',
+                                 '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args],
+                                check=True, capture_output=True, text=True)
+        return result.stdout.strip()
 
     def base_has(self, text):
         (self.repo / 'runway.json').write_bytes(text if isinstance(text, bytes) else text.encode())
@@ -123,6 +124,31 @@ class BaseConfig(unittest.TestCase):
         self.assertEqual(LocalRunner().base_config(self.r), {})
         self.base_has('{"strict_unattended": true}\n')
         self.assertEqual(LocalRunner().base_config(self.r), {'strict_unattended': True})
+
+    def test_policy_and_changed_paths_use_the_remote_tracking_branch(self):
+        self.git('tag', 'origin/main')
+        self.base_has('{"strict_unattended": true}')
+        (self.repo / 'README.md').write_text('new text')
+        self.git('commit', '-qam', 'ordinary change')
+        runner = LocalRunner()
+        self.assertEqual(runner.base_config(self.r), {'strict_unattended': True})
+        self.assertEqual(runner.changed_paths(self.repo, 'main'), ['README.md'])
+
+    def test_a_missing_remote_tracking_ref_is_an_error_even_with_a_same_named_tag(self):
+        self.git('tag', 'refs/remotes/origin/main')
+        self.git('update-ref', '-d', 'refs/remotes/origin/main')
+        runner = LocalRunner()
+        with self.assertRaises(db.RunwayError):
+            runner.base_config(self.r)
+        self.assertIsNone(runner.changed_paths(self.repo, 'main'))
+
+    def test_a_missing_base_tree_is_an_error(self):
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        (self.repo / '.git' / 'objects' / tree[:2] / tree[2:]).unlink()
+        self.assertEqual(self.git('rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'),
+                         self.git('rev-parse', 'HEAD'))
+        with self.assertRaisesRegex(db.RunwayError, 'tree'):
+            LocalRunner().base_config(self.r)
 
     def test_an_unreadable_base_or_a_broken_file_is_an_error(self):
         cases = {'no base': lambda: self.git('update-ref', '-d', 'refs/remotes/origin/main'),

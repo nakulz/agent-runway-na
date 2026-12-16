@@ -20,6 +20,8 @@ The gate's sensitive paths (gate.py) still decide merging; these are narrower, a
 import fnmatch
 import re
 
+from . import db
+
 # Paths whose change goes to the owner before anything runs or leaves the Mac. Matched whole-path, lower-cased;
 # `**/` also matches at the top level.
 PROTECTED = (
@@ -29,7 +31,7 @@ PROTECTED = (
     'runway.json', '.claude/settings.json', '.claude/settings.local.json', '.claude/approvals.yml',
     '.claude/classifiers/**', '.codex/**',
     # Known credential files, anywhere in the tree.
-    '**/.env', '**/.env.*', '**/.netrc', '**/_netrc', '**/.npmrc', '**/.pypirc', '**/.git-credentials',
+    '**/.env*', '**/.netrc', '**/_netrc', '**/.npmrc', '**/.pypirc', '**/.git-credentials',
     '**/.ssh/**', '**/.aws/**', '**/.gnupg/**', '**/.kube/**', '**/.docker/config.json',
     '**/id_rsa*', '**/id_dsa*', '**/id_ecdsa*', '**/id_ed25519*',
     '**/*.pem', '**/*.key', '**/*.p8', '**/*.p12', '**/*.pfx', '**/*.keychain', '**/*.keychain-db',
@@ -60,6 +62,16 @@ NEVER = re.compile(r'TOKEN|SECRET|PASSW|PRIVATE|CREDENTIAL|API_?KEY|AUTH|SSH_|SI
                    r'^ANTHROPIC|^OPENAI|^CLAUDE|^CODEX|^GIT_|'
                    r'(^|_)KEYS?(_|$)|KEYCHAIN|KEYSTORE|SPARKLE|P12|PFX|(^|_)P8(_|$)|(^|_)PEM(_|$)|CERT_P|'
                    r'CERTIFICATE|IDENTITY|PROVISION', re.I)
+
+
+def validate_config(cfg):
+    """Validate the strict-mode options before a finished build can run its check or push."""
+    if 'strict_unattended' in cfg and not isinstance(cfg['strict_unattended'], bool):
+        raise db.RunwayError('strict_unattended must be a boolean')
+    for field in ('protected_paths', 'check_env'):
+        values = cfg.get(field, [])
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise db.RunwayError(f'{field} must be a list of strings')
 
 
 def enabled(cfg):

@@ -102,6 +102,7 @@ class Loop:
             return self.failed(t, 'the worker said done but changed nothing')
         try:
             cfg = self.runner.base_config(repo)
+            strict.validate_config(cfg)
         except db.RunwayError as e:
             # Not knowing whether strict mode is on isn't the same as it being off: hold rather than guess.
             return self.hold_for_owner(t, run, sha, f'Runway could not read runway.json on the base branch '

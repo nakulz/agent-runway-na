@@ -69,9 +69,9 @@ With `strict_unattended` on, a finished build:
   like a credential or signing input (`TOKEN`, `SECRET`, `PASSWORD`, `PRIVATE`, `API_KEY`, `AUTH`, `SSH_`, `GITHUB_`,
   `SIGN`, `NOTAR`, `SPARKLE`, `*_KEY*`, `P12`, `P8`, `PEM`, …).
 
-When Runway can't read `runway.json` from the base branch it can't tell whether strict mode is on, so it holds the
-build for you rather than treat the setting as off. It doesn't isolate the home directory: a check can still read
-files there. Leave `auto_merge` off on such a repo so every PR waits for you.
+Set `strict_unattended` to a JSON boolean and use lists of strings for `protected_paths` and `check_env`. Runway
+holds the build when it can't read the base branch's policy or a strict-mode option has the wrong type. A check
+can still read files in the user's home directory. Set `auto_merge` to `false` so every PR waits for you.
 
 ## Install
 

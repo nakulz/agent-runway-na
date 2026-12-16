@@ -434,6 +434,8 @@ class StrictMode(LoopTest):
                  '.claude/settings.json': {'.claude/settings.json': '{}\n'},
                  'config/.env': {'config/.env': 'TOKEN=dummy\n'},
                  '.env.local': {'.env.local': 'TOKEN=dummy\n'},
+                 '.envrc': {'.envrc': 'export BUILD_MODE=local\n'},
+                 'config/.envrc.local': {'config/.envrc.local': 'export BUILD_MODE=local\n'},
                  'deploy/id_ed25519': {'deploy/id_ed25519': 'dummy\n'},
                  'signing/dist.p12': {'signing/dist.p12': 'dummy\n'}}
         for path, files in cases.items():
@@ -494,6 +496,31 @@ class StrictMode(LoopTest):
         self.build(tid)
         self.assert_held(tid, 'could not read runway.json', 'origin/main')
         self.assertEqual((getattr(self.runner, 'checks', []), self.runner.pushed, self.gh.prs), ([], [], {}))
+
+    def test_invalid_strict_settings_are_held_before_the_check_and_push(self):
+        cases = {'check_env': 3, 'protected_paths': ['deploy/**', 7], 'strict_unattended': 'true'}
+        for field, value in cases.items():
+            with self.subTest(field=field):
+                self.fresh_fixture()
+                self.runner.cfg = {'strict_unattended': True, field: value}
+                self.worker_writes({'tally/x.py': 'x = 2\n'})
+                tid = self.file(title=f'Invalid {field}')
+                self.build(tid)
+                self.assert_held(tid, f'{field} must be')
+                self.loop.tick()
+                self.assert_held(tid, f'{field} must be')
+        self.assertEqual((getattr(self.runner, 'checks', []), self.runner.pushed, self.gh.prs), ([], [], {}))
+
+    def test_invalid_base_policy_also_holds_a_commit_given_back_by_the_owner(self):
+        self.runner.cfg = dict(self.runner.cfg, check_env=3)
+        self.runner.changes = False
+        tid = self.file()
+        db.update_ticket(self.con, tid, taken=1, owner_sha=self.fixture_head())
+        self.build(tid)
+        self.assert_held(tid, 'check_env must be')
+        self.loop.tick()
+        self.assert_held(tid, 'check_env must be')
+        self.assertEqual((getattr(self.runner, 'checks', []), self.runner.pushed), ([], []))
 
     def test_runway_json_can_protect_more_paths(self):
         self.runner.cfg = dict(self.runner.cfg, protected_paths=['deploy/**'])
